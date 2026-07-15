@@ -1,0 +1,38 @@
+menu "Caeppaer Blink Configuration"
+
+    choice BLINK_LED
+        prompt "Blink LED type"
+        default BLINK_LED_STRIP
+        help
+            Тип светодиода: адресуемый (WS2812 на DevKitC-1) или обычный GPIO.
+
+        config BLINK_LED_GPIO
+            bool "GPIO"
+        config BLINK_LED_STRIP
+            bool "LED strip"
+    endchoice
+
+    config BLINK_GPIO
+        int "Blink GPIO number"
+        range 0 48
+        default 48
+        help
+            Номер GPIO светодиода (48 — RGB-светодиод на ESP32-S3-DevKitC-1).
+
+endmenu
+
+menu "Caeppaer WiFi Configuration"
+
+    config CAEPPAER_WIFI_SSID
+        string "WiFi SSID"
+        default "myssid"
+        help
+            Имя Wi-Fi сети (только 2.4 ГГц — ESP32-S3 не поддерживает 5 ГГц).
+
+    config CAEPPAER_WIFI_PASSWORD
+        string "WiFi password"
+        default "mypassword"
+        help
+            Пароль Wi-Fi сети (WPA2/WPA3).
+
+endmenu

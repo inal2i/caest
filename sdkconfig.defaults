@@ -1,0 +1,11 @@
+# ESP32-S3-DevKitC-1 N16R8: 16 МБ flash, 8 МБ октальная PSRAM (embedded, AP_3v3)
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+
+# Wi-Fi + TLS не влезают в стандартный app-раздел 1 МБ — берём large (1.5 МБ)
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+
+# TLS-хендшейк выполняется в задаче main — стандартных 3.5 КБ стека не хватает
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
