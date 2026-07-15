@@ -1,5 +1,8 @@
+#include <math.h>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -15,6 +18,9 @@
 #define BOOT_BTN_GPIO GPIO_NUM_0
 #define BLINK_ON_MS 150
 #define BLINK_OFF_MS 150
+#define BREATHE_PERIOD_MS 3000
+#define BREATHE_STEP_MS 20
+#define BREATHE_MAX 64
 #define WIFI_WAIT_MS 15000
 
 #define QUESTION "Какая загруженность по календарю?"
@@ -50,6 +56,42 @@ static void led_off(void)
     led_strip_clear(led_strip);
 }
 
+static volatile bool s_breathe;
+static TaskHandle_t s_breathe_task;
+static SemaphoreHandle_t s_breathe_done;
+
+static void breathe_task(void *arg)
+{
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        uint32_t t = 0;
+        while (s_breathe) {
+            // Треугольная волна 0..1..0 с гамма-коррекцией под восприятие глаза
+            float phase = (float)t / BREATHE_PERIOD_MS;
+            float tri = phase < 0.5f ? phase * 2.0f : 2.0f - phase * 2.0f;
+            uint8_t level = (uint8_t)(BREATHE_MAX * powf(tri, 2.2f) + 0.5f);
+            led_strip_set_pixel(led_strip, 0, 0, 0, level);
+            led_strip_refresh(led_strip);
+            vTaskDelay(pdMS_TO_TICKS(BREATHE_STEP_MS));
+            t = (t + BREATHE_STEP_MS) % BREATHE_PERIOD_MS;
+        }
+        led_off();
+        xSemaphoreGive(s_breathe_done);
+    }
+}
+
+static void led_breathe_start(void)
+{
+    s_breathe = true;
+    xTaskNotifyGive(s_breathe_task);
+}
+
+static void led_breathe_stop(void)
+{
+    s_breathe = false;
+    xSemaphoreTake(s_breathe_done, portMAX_DELAY);
+}
+
 static void configure_led(void)
 {
     ESP_LOGI(TAG, "Configured addressable LED on GPIO%d", CONFIG_BLINK_GPIO);
@@ -62,6 +104,9 @@ static void configure_led(void)
     };
     ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &led_strip));
     led_strip_clear(led_strip);
+
+    s_breathe_done = xSemaphoreCreateBinary();
+    xTaskCreate(breathe_task, "breathe", 2048, NULL, 3, &s_breathe_task);
 }
 
 #elif CONFIG_BLINK_LED_GPIO
@@ -83,6 +128,17 @@ static void configure_led(void)
     ESP_LOGI(TAG, "Configured GPIO LED on GPIO%d", CONFIG_BLINK_GPIO);
     gpio_reset_pin(CONFIG_BLINK_GPIO);
     gpio_set_direction(CONFIG_BLINK_GPIO, GPIO_MODE_OUTPUT);
+}
+
+// Обычный GPIO-светодиод не умеет яркость: вместо дыхания просто горит
+static void led_breathe_start(void)
+{
+    led_on(LED_COLOR_BLUE);
+}
+
+static void led_breathe_stop(void)
+{
+    led_off();
 }
 
 #endif
@@ -137,7 +193,7 @@ void app_main(void)
         ESP_LOGI(TAG, "Waiting for BOOT button press");
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
-        blink(LED_COLOR_BLUE, 1);
+        led_breathe_start();
 
         esp_err_t err = ESP_FAIL;
         if (wifi_wait_connected(pdMS_TO_TICKS(WIFI_WAIT_MS))) {
@@ -146,6 +202,7 @@ void app_main(void)
             ESP_LOGE(TAG, "WiFi is not connected, request skipped");
         }
 
+        led_breathe_stop();
         blink(err == ESP_OK ? LED_COLOR_GREEN : LED_COLOR_RED, 2);
 
         // Сбрасываем нажатия, накопившиеся за время запроса
