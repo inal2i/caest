@@ -20,10 +20,22 @@ esp_err_t speaker_init(void);
 // I2S TX нет) — критерий успеха в конечном счёте на слух.
 esp_err_t speaker_self_test(void);
 
-// Проигрывает pcm_data (16-bit little-endian моно, частота —
-// CONFIG_SPEAKER_SAMPLE_RATE) через ЦАП. sample_count — число сэмплов (не
+// Переключает частоту дискретизации воспроизведения (например, из
+// X-Audio-Format ответа /api/voice — сервер может синтезировать не на
+// частоте по умолчанию). На время реконфигурации канал останавливается и
+// запускается заново — сама функция это делает. Если rate_hz совпадает с
+// уже установленной частотой, ничего не делает.
+esp_err_t speaker_set_sample_rate(uint32_t rate_hz);
+
+// Проигрывает pcm_data (16-bit little-endian моно, частота — текущая,
+// см. speaker_set_sample_rate) через ЦАП. sample_count — число сэмплов (не
 // байт). Блокирует вызывающую задачу до конца воспроизведения.
 esp_err_t speaker_play(const int16_t *pcm_data, size_t sample_count);
+
+// Пишет один кусок PCM (моно, 16-бит) напрямую в I2S без индикации на
+// светодиоде — для потокового проигрывания чанков HTTP-ответа, когда
+// индикацию "устройство занято" уже держит вызывающий код.
+esp_err_t speaker_write(const int16_t *pcm_data, size_t sample_count);
 
 // Останавливает канал и освобождает ресурсы I2S.
 void speaker_deinit(void);

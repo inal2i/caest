@@ -12,8 +12,9 @@ esp_err_t assistant_ask(const char *question);
 // PCM 16-bit little-endian моно 16 кГц, sample_count — число сэмплов (не
 // байт).
 // Ответ сервера может быть в двух видах (см. Content-Type):
-//   - application/octet-stream — аудио-ответ (PCM); устройство не умеет
-//     его проигрывать, данные отбрасываются, в лог попадает только факт;
+//   - application/octet-stream — аудио-ответ (PCM); проигрывается через
+//     ЦАП потоково, по мере получения HTTP-чанков (см. speaker.h), частота
+//     берётся из заголовка X-Audio-Format;
 //   - application/json — reply/transcript разбираются и пишутся в лог.
 // Возвращает ESP_OK при HTTP 2xx (в т.ч. для текстовой деградации), иначе
 // код ошибки.

@@ -26,6 +26,7 @@ static const uint32_t SPEAKER_SELF_TEST_FREQS_HZ[] = {440, 880, 1760};
 
 static const char *TAG = "caeppaer_speaker";
 static i2s_chan_handle_t s_tx_chan;
+static uint32_t s_sample_rate;
 
 // Пишет n моно-сэмплов через I2S, дублируя каждый в оба стерео-канала —
 // PCM5102 ждёт именно стерео-поток
@@ -118,6 +119,8 @@ esp_err_t speaker_init(void)
         goto fail;
     }
 
+    s_sample_rate = CONFIG_SPEAKER_SAMPLE_RATE;
+
     ESP_LOGI(TAG, "I2S speaker init: BCK=GPIO%d WS=GPIO%d DIN=GPIO%d, %d Hz",
              CONFIG_SPEAKER_I2S_BCK_GPIO, CONFIG_SPEAKER_I2S_WS_GPIO, CONFIG_SPEAKER_I2S_DOUT_GPIO,
              CONFIG_SPEAKER_SAMPLE_RATE);
@@ -174,22 +177,60 @@ esp_err_t speaker_self_test(void)
     return result;
 }
 
-esp_err_t speaker_play(const int16_t *pcm_data, size_t sample_count)
+esp_err_t speaker_set_sample_rate(uint32_t rate_hz)
+{
+    if (s_tx_chan == NULL) {
+        ESP_LOGE(TAG, "Канал I2S не инициализирован (speaker_init не вызван или упал с ошибкой)");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (rate_hz == s_sample_rate) {
+        return ESP_OK;
+    }
+
+    esp_err_t err = i2s_channel_disable(s_tx_chan);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_channel_disable: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(rate_hz);
+    err = i2s_channel_reconfig_std_clock(s_tx_chan, &clk_cfg);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Частота воспроизведения: %lu -> %lu Гц",
+                 (unsigned long)s_sample_rate, (unsigned long)rate_hz);
+        s_sample_rate = rate_hz;
+    } else {
+        ESP_LOGE(TAG, "i2s_channel_reconfig_std_clock: %s", esp_err_to_name(err));
+    }
+
+    esp_err_t enable_err = i2s_channel_enable(s_tx_chan);
+    if (enable_err != ESP_OK) {
+        ESP_LOGE(TAG, "i2s_channel_enable: %s", esp_err_to_name(enable_err));
+        return enable_err;
+    }
+    return err;
+}
+
+esp_err_t speaker_write(const int16_t *pcm_data, size_t sample_count)
 {
     if (s_tx_chan == NULL) {
         ESP_LOGE(TAG, "Канал I2S не инициализирован (speaker_init не вызван или упал с ошибкой)");
         return ESP_ERR_INVALID_STATE;
     }
 
-    ESP_LOGI(TAG, "Воспроизведение: %u сэмплов (%.1f с)",
-             (unsigned)sample_count, (double)sample_count / CONFIG_SPEAKER_SAMPLE_RATE);
-    led_pulse_start(LED_COLOR_BLUE, SPEAKER_LED_PULSE_PERIOD_MS);
-
     esp_err_t err = write_mono_as_stereo(pcm_data, sample_count);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "i2s_channel_write: %s", esp_err_to_name(err));
     }
+    return err;
+}
 
+esp_err_t speaker_play(const int16_t *pcm_data, size_t sample_count)
+{
+    ESP_LOGI(TAG, "Воспроизведение: %u сэмплов (%.1f с)",
+             (unsigned)sample_count, (double)sample_count / s_sample_rate);
+    led_pulse_start(LED_COLOR_BLUE, SPEAKER_LED_PULSE_PERIOD_MS);
+    esp_err_t err = speaker_write(pcm_data, sample_count);
     led_pulse_stop();
     return err;
 }

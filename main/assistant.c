@@ -10,6 +10,7 @@
 #include "mbedtls/base64.h"
 
 #include "assistant.h"
+#include "speaker.h"
 
 #define ASSISTANT_URL "https://inal.tuaev.ru/api/chat"
 #define VOICE_URL "https://inal.tuaev.ru/api/voice"
@@ -32,6 +33,12 @@
 #define CONTENT_TYPE_BUF_SIZE 64
 #define AUDIO_FORMAT_BUF_SIZE 64
 
+// Буфер под конвертацию входящего HTTP-чанка (сырые байты PCM) в сэмплы
+// int16_t для speaker_write() — на 1 сэмпл больше половины
+// VOICE_HTTP_BUFFER_SIZE, чтобы вместить "хвостовой" байт, перенесённый из
+// предыдущего чанка, если граница чанка пришлась на середину сэмпла
+#define STREAM_CHUNK_SAMPLES (VOICE_HTTP_BUFFER_SIZE / 2 + 1)
+
 static const char *TAG = "caeppaer_assistant";
 
 static char s_response[RESPONSE_BUF_SIZE];
@@ -45,6 +52,81 @@ static char s_transcript_b64[HEADER_B64_BUF_SIZE];
 static bool s_is_voice_request;
 static bool s_body_kind_determined;
 static bool s_is_audio_body;
+
+// Состояние потокового проигрывания аудио-тела ответа /api/voice —
+// живёт на время одного запроса, чанки пишутся в ЦАП по мере получения
+static int16_t s_stream_chunk[STREAM_CHUNK_SAMPLES];
+static uint8_t s_stream_odd_byte;
+static bool s_stream_has_odd_byte;
+static bool s_stream_write_failed;
+static size_t s_stream_total_samples;
+
+// Извлекает частоту дискретизации из значения заголовка X-Audio-Format
+// ("pcm_s16le;rate=16000;channels=1"). Возвращает false, если поле rate=
+// не найдено или не число — вызывающий тогда оставляет текущую частоту ЦАП.
+static bool parse_audio_format_rate(const char *format, uint32_t *out_rate)
+{
+    const char *p = strstr(format, "rate=");
+    if (p == NULL) {
+        return false;
+    }
+    p += strlen("rate=");
+    char *end = NULL;
+    long rate = strtol(p, &end, 10);
+    if (end == p || rate <= 0) {
+        return false;
+    }
+    *out_rate = (uint32_t)rate;
+    return true;
+}
+
+// Конвертирует очередной кусок сырых PCM-байт из HTTP-ответа в сэмплы и
+// сразу пишет их в ЦАП (speaker_write) — так ответ проигрывается по мере
+// получения, без буферизации целиком. Байт, оставшийся не в паре на
+// границе чанка, переносится в s_stream_odd_byte до следующего вызова.
+static esp_err_t stream_audio_chunk(const uint8_t *data, int len)
+{
+    if (len <= 0) {
+        return ESP_OK;
+    }
+    // Чанки HTTP-ответа ограничены буфером клиента (VOICE_HTTP_BUFFER_SIZE)
+    // — обрезаем на случай, если библиотека когда-нибудь отдаст больше
+    if ((size_t)len > VOICE_HTTP_BUFFER_SIZE) {
+        len = VOICE_HTTP_BUFFER_SIZE;
+    }
+
+    size_t out = 0;
+    size_t i = 0;
+
+    if (s_stream_has_odd_byte) {
+        uint8_t pair[2] = { s_stream_odd_byte, data[0] };
+        memcpy(&s_stream_chunk[0], pair, sizeof(pair));
+        out = 1;
+        i = 1;
+        s_stream_has_odd_byte = false;
+    }
+
+    size_t pair_bytes = ((size_t)len - i) / 2 * 2;
+    if (pair_bytes > 0) {
+        memcpy(&s_stream_chunk[out], data + i, pair_bytes);
+        out += pair_bytes / 2;
+        i += pair_bytes;
+    }
+
+    if (i < (size_t)len) {
+        s_stream_odd_byte = data[i];
+        s_stream_has_odd_byte = true;
+    }
+
+    if (out == 0) {
+        return ESP_OK;
+    }
+    esp_err_t err = speaker_write(s_stream_chunk, out);
+    if (err == ESP_OK) {
+        s_stream_total_samples += out;
+    }
+    return err;
+}
 
 static esp_err_t http_event_handler(esp_http_client_event_t *evt)
 {
@@ -83,15 +165,26 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
         s_is_audio_body = strncasecmp(s_content_type, "application/octet-stream",
                                        strlen("application/octet-stream")) == 0;
         if (s_is_audio_body) {
-            ESP_LOGW(TAG, "Ответ — аудио (%s), но устройство не умеет его "
-                          "проигрывать — данные отброшены", s_content_type);
+            uint32_t rate;
+            if (parse_audio_format_rate(s_audio_format, &rate)) {
+                speaker_set_sample_rate(rate);
+            } else {
+                ESP_LOGW(TAG, "X-Audio-Format без rate= (%s) — используется текущая частота ЦАП",
+                          s_audio_format);
+            }
+            ESP_LOGI(TAG, "Ответ — аудио (%s), проигрывание", s_content_type);
         } else {
             ESP_LOGI(TAG, "Ответ — текст (%s)", s_content_type);
         }
     }
 
     if (s_is_audio_body) {
-        // Динамика нет — аудио-тело просто отбрасывается
+        if (!s_stream_write_failed) {
+            esp_err_t err = stream_audio_chunk((const uint8_t *)evt->data, evt->data_len);
+            if (err != ESP_OK) {
+                s_stream_write_failed = true;
+            }
+        }
     } else {
         int space = RESPONSE_BUF_SIZE - 1 - s_response_len;
         int n = evt->data_len < space ? evt->data_len : space;
@@ -217,6 +310,9 @@ esp_err_t assistant_ask_voice(const int16_t *pcm_data, size_t sample_count)
     s_transcript_b64[0] = '\0';
     s_body_kind_determined = false;
     s_is_audio_body = false;
+    s_stream_has_odd_byte = false;
+    s_stream_write_failed = false;
+    s_stream_total_samples = 0;
 
     esp_http_client_config_t config = {
         .url = VOICE_URL,
@@ -243,6 +339,12 @@ esp_err_t assistant_ask_voice(const int16_t *pcm_data, size_t sample_count)
         if (s_body_kind_determined && s_is_audio_body) {
             log_base64_header("Распознано", s_transcript_b64);
             log_base64_header("Ответ ассистента", s_reply_text_b64);
+            if (s_stream_write_failed) {
+                ESP_LOGW(TAG, "Аудио-ответ проигран частично: %u сэмплов, дальше — ошибка I2S",
+                          (unsigned)s_stream_total_samples);
+            } else {
+                ESP_LOGI(TAG, "Аудио-ответ проигран: %u сэмплов", (unsigned)s_stream_total_samples);
+            }
         } else {
             s_response[s_response_len] = '\0';
             ESP_LOGI(TAG, "Response: %s", s_response);
