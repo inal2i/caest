@@ -61,6 +61,10 @@ static uint8_t s_stream_odd_byte;
 static bool s_stream_has_odd_byte;
 static bool s_stream_write_failed;
 static size_t s_stream_total_samples;
+// true, если speaker_stream_start() успешно запустил фоновую задачу
+// воспроизведения — только тогда в конце запроса нужно (и safe) звать
+// speaker_stream_finish(), иначе она будет ждать задачу, которая не стартовала
+static bool s_stream_started;
 
 // Извлекает частоту дискретизации из значения заголовка X-Audio-Format
 // ("pcm_s16le;rate=16000;channels=1"). Возвращает false, если поле rate=
@@ -82,9 +86,10 @@ static bool parse_audio_format_rate(const char *format, uint32_t *out_rate)
 }
 
 // Конвертирует очередной кусок сырых PCM-байт из HTTP-ответа в сэмплы и
-// сразу пишет их в ЦАП (speaker_write) — так ответ проигрывается по мере
-// получения, без буферизации целиком. Байт, оставшийся не в паре на
-// границе чанка, переносится в s_stream_odd_byte до следующего вызова.
+// кладёт их в джиттер-буфер speaker.c (speaker_stream_write) — фактическое
+// воспроизведение идёт в фоновой задаче, сглаживая неровности сетевого
+// приёма. Байт, оставшийся не в паре на границе чанка, переносится в
+// s_stream_odd_byte до следующего вызова.
 static esp_err_t stream_audio_chunk(const uint8_t *data, int len)
 {
     if (len <= 0) {
@@ -122,7 +127,7 @@ static esp_err_t stream_audio_chunk(const uint8_t *data, int len)
     if (out == 0) {
         return ESP_OK;
     }
-    esp_err_t err = speaker_write(s_stream_chunk, out);
+    esp_err_t err = speaker_stream_write(s_stream_chunk, out);
     if (err == ESP_OK) {
         s_stream_total_samples += out;
     }
@@ -167,11 +172,17 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
                                        strlen("application/octet-stream")) == 0;
         if (s_is_audio_body) {
             uint32_t rate;
-            if (parse_audio_format_rate(s_audio_format, &rate)) {
-                speaker_set_sample_rate(rate);
-            } else {
+            if (!parse_audio_format_rate(s_audio_format, &rate)) {
+                rate = speaker_get_sample_rate();
                 ESP_LOGW(TAG, "X-Audio-Format без rate= (%s) — используется текущая частота ЦАП",
                           s_audio_format);
+            }
+            esp_err_t start_err = speaker_stream_start(rate);
+            if (start_err != ESP_OK) {
+                ESP_LOGE(TAG, "speaker_stream_start: %s", esp_err_to_name(start_err));
+                s_stream_write_failed = true;
+            } else {
+                s_stream_started = true;
             }
             ESP_LOGI(TAG, "Ответ — аудио (%s), проигрывание", s_content_type);
         } else {
@@ -335,6 +346,7 @@ esp_err_t assistant_ask_voice(const int16_t *pcm_data, size_t sample_count)
     s_stream_has_odd_byte = false;
     s_stream_write_failed = false;
     s_stream_total_samples = 0;
+    s_stream_started = false;
 
     esp_http_client_config_t config = {
         .url = VOICE_URL,
@@ -354,6 +366,16 @@ esp_err_t assistant_ask_voice(const int16_t *pcm_data, size_t sample_count)
     esp_http_client_set_post_field(client, (const char *)pcm_data, body_len);
 
     esp_err_t err = esp_http_client_perform(client);
+
+    // Если поток воспроизведения был запущен, его нужно закрыть в любом
+    // случае — даже если esp_http_client_perform упал посреди тела ответа,
+    // иначе фоновая задача в speaker.c зависнет в ожидании данных навсегда
+    if (s_stream_started) {
+        esp_err_t finish_err = speaker_stream_finish();
+        if (finish_err != ESP_OK) {
+            s_stream_write_failed = true;
+        }
+    }
 
     if (err == ESP_OK) {
         int status = esp_http_client_get_status_code(client);

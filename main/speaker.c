@@ -1,6 +1,11 @@
 #include <math.h>
 #include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
 #include "esp_log.h"
 #include "driver/i2s_std.h"
 
@@ -24,9 +29,42 @@ static const uint32_t SPEAKER_SELF_TEST_FREQS_HZ[] = {440, 880, 1760};
 // большой буфер и достаточно часто отдавать данные в DMA
 #define SPEAKER_WRITE_CHUNK_SAMPLES (CONFIG_SPEAKER_SAMPLE_RATE / 10)
 
+// --- Джиттер-буфер для потокового проигрывания (см. speaker_stream_start
+// в speaker.h) ---
+
+// Порог накопления перед стартом звука — компенсирует задержки между
+// HTTP-чанками ценой фиксированной задержки перед началом воспроизведения
+#define SPEAKER_STREAM_PREBUFFER_MS 200
+// Общая ёмкость буфера — с запасом над преролом, чтобы поглощать всплески
+// сетевой задержки, не переполняясь на них
+#define SPEAKER_STREAM_CAPACITY_MS 600
+// Сколько ждать места в буфере при переполнении, прежде чем считать
+// воспроизведение зависшим (реальный сбой, а не джиттер сети)
+#define SPEAKER_STREAM_PUSH_TIMEOUT_MS 5000
+// Шаг ожидания данных в фоновой задаче — короткий, чтобы быстро заметить
+// как новые данные, так и speaker_stream_finish()
+#define SPEAKER_STREAM_WAIT_MS 50
+// Размер одного чтения из буфера в фоновой задаче
+#define SPEAKER_STREAM_READ_SAMPLES 512
+
+#define SPEAKER_STREAM_CAPACITY_BYTES \
+    ((size_t)CONFIG_SPEAKER_SAMPLE_RATE * 2 * SPEAKER_STREAM_CAPACITY_MS / 1000)
+#define SPEAKER_STREAM_PREBUFFER_BYTES \
+    ((size_t)CONFIG_SPEAKER_SAMPLE_RATE * 2 * SPEAKER_STREAM_PREBUFFER_MS / 1000)
+
+#define SPEAKER_STREAM_TASK_STACK 4096
+#define SPEAKER_STREAM_TASK_PRIO 5
+
 static const char *TAG = "caeppaer_speaker";
 static i2s_chan_handle_t s_tx_chan;
 static uint32_t s_sample_rate;
+
+static StreamBufferHandle_t s_stream_buf;
+static TaskHandle_t s_stream_task;
+static SemaphoreHandle_t s_stream_start_sem;  // producer -> задача: начать новый поток
+static SemaphoreHandle_t s_stream_done_sem;   // задача -> producer: поток доигран
+static volatile bool s_stream_finish_requested;
+static volatile esp_err_t s_stream_err;
 
 // Пишет n моно-сэмплов через I2S, дублируя каждый в оба стерео-канала —
 // PCM5102 ждёт именно стерео-поток
@@ -82,6 +120,65 @@ static esp_err_t play_tone(uint32_t freq_hz, uint32_t duration_ms)
     return ESP_OK;
 }
 
+// Фоновая задача потокового воспроизведения: ждёт speaker_stream_start(),
+// накапливает SPEAKER_STREAM_PREBUFFER_BYTES перед стартом (сглаживание
+// джиттера), затем вычитывает буфер и пишет в ЦАП до speaker_stream_finish()
+// и полного опустошения буфера. Одиночный "хвостовой" байт на границе
+// чтения переносится в следующую итерацию — тот же приём, что и при разборе
+// HTTP-чанков в assistant.c (суммарно данных всегда чётное число байт, т.к.
+// producer пишет только целые сэмплы, поэтому перенос не может "зависнуть").
+static void speaker_stream_task(void *arg)
+{
+    static uint8_t s_chunk[SPEAKER_STREAM_READ_SAMPLES * 2];
+    bool has_odd_byte = false;
+    uint8_t odd_byte = 0;
+
+    for (;;) {
+        xSemaphoreTake(s_stream_start_sem, portMAX_DELAY);
+        has_odd_byte = false;
+
+        while (xStreamBufferBytesAvailable(s_stream_buf) < SPEAKER_STREAM_PREBUFFER_BYTES
+               && !s_stream_finish_requested) {
+            vTaskDelay(pdMS_TO_TICKS(SPEAKER_STREAM_WAIT_MS));
+        }
+
+        esp_err_t err = ESP_OK;
+        for (;;) {
+            size_t offset = 0;
+            if (has_odd_byte) {
+                s_chunk[0] = odd_byte;
+                offset = 1;
+                has_odd_byte = false;
+            }
+            size_t got = xStreamBufferReceive(s_stream_buf, s_chunk + offset, sizeof(s_chunk) - offset,
+                                                pdMS_TO_TICKS(SPEAKER_STREAM_WAIT_MS));
+            size_t avail = offset + got;
+
+            if (avail == 0) {
+                if (s_stream_finish_requested && xStreamBufferIsEmpty(s_stream_buf)) {
+                    break;
+                }
+                continue;
+            }
+
+            if (avail % 2 != 0) {
+                odd_byte = s_chunk[avail - 1];
+                has_odd_byte = true;
+                avail--;
+            }
+            if (avail > 0) {
+                err = speaker_write((const int16_t *)s_chunk, avail / 2);
+                if (err != ESP_OK) {
+                    break;
+                }
+            }
+        }
+
+        s_stream_err = err;
+        xSemaphoreGive(s_stream_done_sem);
+    }
+}
+
 esp_err_t speaker_init(void)
 {
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
@@ -121,12 +218,39 @@ esp_err_t speaker_init(void)
 
     s_sample_rate = CONFIG_SPEAKER_SAMPLE_RATE;
 
+    s_stream_buf = xStreamBufferCreate(SPEAKER_STREAM_CAPACITY_BYTES, 1);
+    s_stream_start_sem = xSemaphoreCreateBinary();
+    s_stream_done_sem = xSemaphoreCreateBinary();
+    if (s_stream_buf == NULL || s_stream_start_sem == NULL || s_stream_done_sem == NULL) {
+        ESP_LOGE(TAG, "Не удалось выделить ресурсы джиттер-буфера");
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+    if (xTaskCreate(speaker_stream_task, "speaker_stream", SPEAKER_STREAM_TASK_STACK, NULL,
+                    SPEAKER_STREAM_TASK_PRIO, &s_stream_task) != pdPASS) {
+        ESP_LOGE(TAG, "Не удалось создать задачу потокового воспроизведения");
+        err = ESP_ERR_NO_MEM;
+        goto fail;
+    }
+
     ESP_LOGI(TAG, "I2S speaker init: BCK=GPIO%d WS=GPIO%d DIN=GPIO%d, %d Hz",
              CONFIG_SPEAKER_I2S_BCK_GPIO, CONFIG_SPEAKER_I2S_WS_GPIO, CONFIG_SPEAKER_I2S_DOUT_GPIO,
              CONFIG_SPEAKER_SAMPLE_RATE);
     return ESP_OK;
 
 fail:
+    if (s_stream_buf != NULL) {
+        vStreamBufferDelete(s_stream_buf);
+        s_stream_buf = NULL;
+    }
+    if (s_stream_start_sem != NULL) {
+        vSemaphoreDelete(s_stream_start_sem);
+        s_stream_start_sem = NULL;
+    }
+    if (s_stream_done_sem != NULL) {
+        vSemaphoreDelete(s_stream_done_sem);
+        s_stream_done_sem = NULL;
+    }
     i2s_del_channel(s_tx_chan);
     s_tx_chan = NULL;
     return err;
@@ -137,6 +261,14 @@ void speaker_deinit(void)
     if (s_tx_chan == NULL) {
         return;
     }
+    vTaskDelete(s_stream_task);
+    s_stream_task = NULL;
+    vStreamBufferDelete(s_stream_buf);
+    s_stream_buf = NULL;
+    vSemaphoreDelete(s_stream_start_sem);
+    s_stream_start_sem = NULL;
+    vSemaphoreDelete(s_stream_done_sem);
+    s_stream_done_sem = NULL;
     i2s_channel_disable(s_tx_chan);
     i2s_del_channel(s_tx_chan);
     s_tx_chan = NULL;
@@ -211,6 +343,11 @@ esp_err_t speaker_set_sample_rate(uint32_t rate_hz)
     return err;
 }
 
+uint32_t speaker_get_sample_rate(void)
+{
+    return s_sample_rate;
+}
+
 esp_err_t speaker_write(const int16_t *pcm_data, size_t sample_count)
 {
     if (s_tx_chan == NULL) {
@@ -233,4 +370,52 @@ esp_err_t speaker_play(const int16_t *pcm_data, size_t sample_count)
     esp_err_t err = speaker_write(pcm_data, sample_count);
     led_pulse_stop();
     return err;
+}
+
+esp_err_t speaker_stream_start(uint32_t sample_rate_hz)
+{
+    if (s_tx_chan == NULL) {
+        ESP_LOGE(TAG, "Канал I2S не инициализирован (speaker_init не вызван или упал с ошибкой)");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t err = speaker_set_sample_rate(sample_rate_hz);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    xStreamBufferReset(s_stream_buf);
+    s_stream_finish_requested = false;
+    s_stream_err = ESP_OK;
+    xSemaphoreGive(s_stream_start_sem);
+    return ESP_OK;
+}
+
+esp_err_t speaker_stream_write(const int16_t *pcm_data, size_t sample_count)
+{
+    if (sample_count == 0) {
+        return ESP_OK;
+    }
+
+    const uint8_t *bytes = (const uint8_t *)pcm_data;
+    size_t total = sample_count * sizeof(int16_t);
+    size_t sent = 0;
+    while (sent < total) {
+        size_t n = xStreamBufferSend(s_stream_buf, bytes + sent, total - sent,
+                                      pdMS_TO_TICKS(SPEAKER_STREAM_PUSH_TIMEOUT_MS));
+        if (n == 0) {
+            ESP_LOGE(TAG, "Буфер воспроизведения переполнен дольше %d мс — поток завис",
+                     SPEAKER_STREAM_PUSH_TIMEOUT_MS);
+            return ESP_ERR_TIMEOUT;
+        }
+        sent += n;
+    }
+    return ESP_OK;
+}
+
+esp_err_t speaker_stream_finish(void)
+{
+    s_stream_finish_requested = true;
+    xSemaphoreTake(s_stream_done_sem, portMAX_DELAY);
+    return s_stream_err;
 }
