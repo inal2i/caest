@@ -21,18 +21,33 @@ menu "Caeppaer Blink Configuration"
 
 endmenu
 
-menu "Caeppaer WiFi Configuration"
+menu "Caeppaer Microphone Configuration"
 
-    config CAEPPAER_WIFI_SSID
-        string "WiFi SSID"
-        default "myssid"
+    config MIC_I2S_SCK_GPIO
+        int "I2S SCK (BCLK) GPIO number"
+        range 0 48
+        default 4
         help
-            Имя Wi-Fi сети (только 2.4 ГГц — ESP32-S3 не поддерживает 5 ГГц).
+            Пин тактового сигнала (SCK/BCLK) микрофона INMP441.
 
-    config CAEPPAER_WIFI_PASSWORD
-        string "WiFi password"
-        default "mypassword"
+    config MIC_I2S_WS_GPIO
+        int "I2S WS (LRCL) GPIO number"
+        range 0 48
+        default 5
         help
-            Пароль Wi-Fi сети (WPA2/WPA3).
+            Пин выбора канала (WS/LRCL) микрофона INMP441.
+
+    config MIC_I2S_SD_GPIO
+        int "I2S SD (DOUT) GPIO number"
+        range 0 48
+        default 6
+        help
+            Пин данных (SD/DOUT) микрофона INMP441.
+
+    config MIC_SAMPLE_RATE
+        int "Sample rate, Hz"
+        default 16000
+        help
+            Частота дискретизации при чтении с микрофона.
 
 endmenu

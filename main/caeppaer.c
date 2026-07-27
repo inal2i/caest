@@ -3,13 +3,19 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 
 #include "led.h"
 #include "wifi.h"
 #include "assistant.h"
+#include "settings.h"
+#include "captive_portal.h"
+#include "mic.h"
 
 #define BOOT_BTN_GPIO GPIO_NUM_0
 #define WIFI_WAIT_MS 15000
+// Удержание кнопки дольше этого времени взводит config_mode
+#define CONFIG_RESET_HOLD_MS 5000
 
 #define QUESTION "Какая загруженность по календарю?"
 
@@ -49,13 +55,51 @@ static void configure_button(void)
 void app_main(void)
 {
     led_init();
+
+    ESP_ERROR_CHECK(settings_init());
+
+    if (settings_config_mode()) {
+        // Режим настройки: поднимаем captive portal и ждём «Применить»,
+        // после которого устройство перезагрузится уже в рабочий режим
+        ESP_LOGI(TAG, "Config mode: starting captive portal");
+        ESP_ERROR_CHECK(captive_portal_start());
+        led_breathe_start();
+        return;
+    }
+
     s_main_task = xTaskGetCurrentTaskHandle();
     configure_button();
     wifi_init();
 
+    if (mic_init() == ESP_OK) {
+        mic_monitor_levels(5000);
+    }
+
     while (1) {
         ESP_LOGI(TAG, "Waiting for BOOT button press");
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        // Различаем короткое нажатие и удержание: следим за кнопкой,
+        // пока она не отпущена или не истёк порог удержания
+        int64_t press_start_us = esp_timer_get_time();
+        bool long_press = false;
+        while (gpio_get_level(BOOT_BTN_GPIO) == 0) {
+            if (esp_timer_get_time() - press_start_us >= CONFIG_RESET_HOLD_MS * 1000LL) {
+                long_press = true;
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+
+        if (long_press) {
+            ESP_LOGW(TAG, "Long press: enabling config mode");
+            esp_err_t err = settings_set_config_mode(true);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to enable config mode: %s", esp_err_to_name(err));
+            }
+            led_blink(LED_COLOR_RED, 3);
+            esp_restart();
+        }
 
         led_breathe_start();
 

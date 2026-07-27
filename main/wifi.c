@@ -5,10 +5,9 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_log.h"
-#include "nvs_flash.h"
-#include "sdkconfig.h"
 
 #include "wifi.h"
+#include "settings.h"
 
 #define WIFI_CONNECTED_BIT BIT0
 
@@ -33,14 +32,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
 void wifi_init(void)
 {
-    // Wi-Fi хранит калибровочные данные в NVS
-    esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        err = nvs_flash_init();
-    }
-    ESP_ERROR_CHECK(err);
-
     s_wifi_events = xEventGroupCreate();
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -55,17 +46,17 @@ void wifi_init(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
         IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL));
 
-    wifi_config_t wifi_cfg = {
-        .sta = {
-            .ssid = CONFIG_CAEPPAER_WIFI_SSID,
-            .password = CONFIG_CAEPPAER_WIFI_PASSWORD,
-        },
-    };
+    wifi_config_t wifi_cfg = { 0 };
+    settings_get_str(SETTINGS_KEY_WIFI_SSID,
+                     (char *)wifi_cfg.sta.ssid, sizeof(wifi_cfg.sta.ssid));
+    settings_get_str(SETTINGS_KEY_WIFI_PASS,
+                     (char *)wifi_cfg.sta.password, sizeof(wifi_cfg.sta.password));
+
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG, "Connecting to SSID \"%s\"...", CONFIG_CAEPPAER_WIFI_SSID);
+    ESP_LOGI(TAG, "Connecting to SSID \"%s\"...", wifi_cfg.sta.ssid);
 }
 
 bool wifi_wait_connected(TickType_t timeout)

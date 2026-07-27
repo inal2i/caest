@@ -42,40 +42,62 @@ static void led_off(void)
     led_strip_clear(led_strip);
 }
 
-static volatile bool s_breathe;
-static TaskHandle_t s_breathe_task;
-static SemaphoreHandle_t s_breathe_done;
+static volatile bool s_pulse;
+static led_color_t s_pulse_color;
+static uint32_t s_pulse_period_ms;
+static TaskHandle_t s_pulse_task;
+static SemaphoreHandle_t s_pulse_done;
 
-static void breathe_task(void *arg)
+static void pulse_task(void *arg)
 {
+    static const uint8_t axis[][3] = {
+        [LED_COLOR_RED] = {1, 0, 0},
+        [LED_COLOR_GREEN] = {0, 1, 0},
+        [LED_COLOR_BLUE] = {0, 0, 1},
+    };
+
     while (1) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        const uint8_t *ax = axis[s_pulse_color];
+        uint32_t period_ms = s_pulse_period_ms;
         uint32_t t = 0;
-        while (s_breathe) {
+        while (s_pulse) {
             // Треугольная волна 0..1..0 с гамма-коррекцией под восприятие глаза
-            float phase = (float)t / BREATHE_PERIOD_MS;
+            float phase = (float)t / period_ms;
             float tri = phase < 0.5f ? phase * 2.0f : 2.0f - phase * 2.0f;
             uint8_t level = (uint8_t)(BREATHE_MAX * powf(tri, 2.2f) + 0.5f);
-            led_strip_set_pixel(led_strip, 0, 0, 0, level);
+            led_strip_set_pixel(led_strip, 0, ax[0] * level, ax[1] * level, ax[2] * level);
             led_strip_refresh(led_strip);
             vTaskDelay(pdMS_TO_TICKS(BREATHE_STEP_MS));
-            t = (t + BREATHE_STEP_MS) % BREATHE_PERIOD_MS;
+            t = (t + BREATHE_STEP_MS) % period_ms;
         }
         led_off();
-        xSemaphoreGive(s_breathe_done);
+        xSemaphoreGive(s_pulse_done);
     }
+}
+
+void led_pulse_start(led_color_t color, uint32_t period_ms)
+{
+    s_pulse_color = color;
+    s_pulse_period_ms = period_ms;
+    s_pulse = true;
+    xTaskNotifyGive(s_pulse_task);
+}
+
+void led_pulse_stop(void)
+{
+    s_pulse = false;
+    xSemaphoreTake(s_pulse_done, portMAX_DELAY);
 }
 
 void led_breathe_start(void)
 {
-    s_breathe = true;
-    xTaskNotifyGive(s_breathe_task);
+    led_pulse_start(LED_COLOR_BLUE, BREATHE_PERIOD_MS);
 }
 
 void led_breathe_stop(void)
 {
-    s_breathe = false;
-    xSemaphoreTake(s_breathe_done, portMAX_DELAY);
+    led_pulse_stop();
 }
 
 void led_init(void)
@@ -91,8 +113,8 @@ void led_init(void)
     ESP_ERROR_CHECK(led_strip_new_rmt_device(&strip_config, &rmt_config, &led_strip));
     led_strip_clear(led_strip);
 
-    s_breathe_done = xSemaphoreCreateBinary();
-    xTaskCreate(breathe_task, "breathe", 2048, NULL, 3, &s_breathe_task);
+    s_pulse_done = xSemaphoreCreateBinary();
+    xTaskCreate(pulse_task, "led_pulse", 2048, NULL, 3, &s_pulse_task);
 }
 
 #elif CONFIG_BLINK_LED_GPIO
@@ -116,15 +138,26 @@ void led_init(void)
     gpio_set_direction(CONFIG_BLINK_GPIO, GPIO_MODE_OUTPUT);
 }
 
-// Обычный GPIO-светодиод не умеет яркость: вместо дыхания просто горит
+// Обычный GPIO-светодиод не умеет яркость и цвет: вместо пульсации просто горит
+void led_pulse_start(led_color_t color, uint32_t period_ms)
+{
+    (void)period_ms;
+    led_on(color);
+}
+
+void led_pulse_stop(void)
+{
+    led_off();
+}
+
 void led_breathe_start(void)
 {
-    led_on(LED_COLOR_BLUE);
+    led_pulse_start(LED_COLOR_BLUE, BREATHE_PERIOD_MS);
 }
 
 void led_breathe_stop(void)
 {
-    led_off();
+    led_pulse_stop();
 }
 
 #endif
