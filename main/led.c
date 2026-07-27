@@ -31,6 +31,7 @@ static void led_on(led_color_t color)
         [LED_COLOR_RED] = {16, 0, 0},
         [LED_COLOR_GREEN] = {0, 16, 0},
         [LED_COLOR_BLUE] = {0, 0, 16},
+        [LED_COLOR_CYAN] = {0, 16, 16},
     };
     const uint8_t *c = colors[color];
     led_strip_set_pixel(led_strip, 0, c[0], c[1], c[2]);
@@ -54,6 +55,7 @@ static void pulse_task(void *arg)
         [LED_COLOR_RED] = {1, 0, 0},
         [LED_COLOR_GREEN] = {0, 1, 0},
         [LED_COLOR_BLUE] = {0, 0, 1},
+        [LED_COLOR_CYAN] = {0, 1, 1},
     };
 
     while (1) {

@@ -73,7 +73,9 @@ void app_main(void)
     wifi_init();
 
     if (mic_init() == ESP_OK) {
-        mic_monitor_levels(5000);
+        // Самопроверка микрофона (5с мониторинга уровня сигнала в лог)
+        // отключена — раскомментировать при необходимости диагностики:
+        // mic_monitor_levels(5000);
 
         size_t voice_buf_bytes = MIC_RECORD_MAX_SAMPLES * sizeof(int16_t);
         s_voice_buf = heap_caps_malloc(voice_buf_bytes, MALLOC_CAP_SPIRAM);

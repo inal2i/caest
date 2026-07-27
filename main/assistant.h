@@ -10,7 +10,11 @@ esp_err_t assistant_ask(const char *question);
 
 // Отправляет голосовую фразу AI-ассистенту (POST /api/voice): pcm_data —
 // PCM 16-bit little-endian моно 16 кГц, sample_count — число сэмплов (не
-// байт). Разобранные из JSON-ответа transcript (распознанная речь) и reply
-// (ответ ассистента) пишутся в лог.
-// Возвращает ESP_OK при HTTP 2xx, иначе код ошибки.
+// байт).
+// Ответ сервера может быть в двух видах (см. Content-Type):
+//   - application/octet-stream — аудио-ответ (PCM); устройство не умеет
+//     его проигрывать, данные отбрасываются, в лог попадает только факт;
+//   - application/json — reply/transcript разбираются и пишутся в лог.
+// Возвращает ESP_OK при HTTP 2xx (в т.ч. для текстовой деградации), иначе
+// код ошибки.
 esp_err_t assistant_ask_voice(const int16_t *pcm_data, size_t sample_count);

@@ -60,7 +60,9 @@ source ~/esp/esp-idf/export.sh
   подключения, живой мониторинг уровня сигнала; во время работы сам зажигает
   быструю зелёную пульсацию на светодиоде
 - `main/wifi.c` / `wifi.h` — подключение к Wi-Fi
-- `main/assistant.c` / `assistant.h` — запрос к AI-ассистенту
+- `main/assistant.c` / `assistant.h` — запрос к AI-ассистенту (текстом и
+  голосом), разбор JSON-ответа `/api/voice` (аудио-ответ распознаётся, но
+  проигрывать его нечем — данные отбрасываются)
 - `main/settings.c` / `settings.h` — настройки устройства (режим конфигурации)
 - `main/captive_portal.c` / `captive_portal.h` — captive portal для настройки Wi-Fi
 - `main/Kconfig.projbuild` — опции конфигурации приложения

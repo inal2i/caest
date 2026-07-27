@@ -6,6 +6,7 @@ typedef enum {
     LED_COLOR_RED,
     LED_COLOR_GREEN,
     LED_COLOR_BLUE,
+    LED_COLOR_CYAN,
 } led_color_t;
 
 // Настраивает светодиод (адресуемый или обычный GPIO — по Kconfig).
