@@ -11,6 +11,7 @@
 
 #include "assistant.h"
 #include "speaker.h"
+#include "settings.h"
 
 #define ASSISTANT_URL "https://inal.tuaev.ru/api/chat"
 #define VOICE_URL "https://inal.tuaev.ru/api/voice"
@@ -291,6 +292,27 @@ static void log_base64_header(const char *label, const char *b64)
     ESP_LOGI(TAG, "%s: %s", label, (const char *)decoded);
 }
 
+// Если в настройках задано имя пользователя (captive portal), помечает
+// запрос HTTP Basic Auth — бэкенд трактует такой /api/voice как запрос
+// владельца и открывает ассистенту дополнительные инструменты (почта,
+// календарь и т.д.). Без имени пользователя запрос уходит анонимным —
+// бэкенд это тоже поддерживает.
+static void assistant_apply_owner_auth(esp_http_client_handle_t client)
+{
+    char username[SETTINGS_USERNAME_LEN];
+    if (settings_get_str(SETTINGS_KEY_USERNAME, username, sizeof(username)) != ESP_OK
+        || username[0] == '\0') {
+        return;
+    }
+
+    char password[SETTINGS_AUTH_PASS_LEN];
+    settings_get_str(SETTINGS_KEY_AUTH_PASS, password, sizeof(password));
+
+    esp_http_client_set_username(client, username);
+    esp_http_client_set_password(client, password);
+    esp_http_client_set_authtype(client, HTTP_AUTH_TYPE_BASIC);
+}
+
 esp_err_t assistant_ask_voice(const int16_t *pcm_data, size_t sample_count)
 {
     if (sample_count == 0) {
@@ -327,6 +349,7 @@ esp_err_t assistant_ask_voice(const int16_t *pcm_data, size_t sample_count)
         ESP_LOGE(TAG, "Failed to init HTTP client");
         return ESP_FAIL;
     }
+    assistant_apply_owner_auth(client);
     esp_http_client_set_header(client, "Content-Type", "application/octet-stream");
     esp_http_client_set_post_field(client, (const char *)pcm_data, body_len);
 

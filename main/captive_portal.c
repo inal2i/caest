@@ -40,8 +40,10 @@ static const char FORM_HTML[] =
     "<input id=\"ssid\" name=\"ssid\" maxlength=\"32\" required>"
     "<label for=\"pass\">Пароль Wi-Fi</label>"
     "<input id=\"pass\" name=\"pass\" type=\"password\" maxlength=\"64\">"
-    "<label for=\"user\">Имя пользователя</label>"
+    "<label for=\"user\">Имя пользователя ассистента</label>"
     "<input id=\"user\" name=\"user\" maxlength=\"64\">"
+    "<label for=\"authpass\">Пароль ассистента</label>"
+    "<input id=\"authpass\" name=\"authpass\" type=\"password\" maxlength=\"64\">"
     "<button type=\"submit\">Применить</button>"
     "</form></main></body></html>";
 
@@ -188,9 +190,11 @@ static esp_err_t apply_post_handler(httpd_req_t *req)
     char ssid[SETTINGS_WIFI_SSID_LEN];
     char pass[SETTINGS_WIFI_PASS_LEN];
     char user[SETTINGS_USERNAME_LEN];
+    char authpass[SETTINGS_AUTH_PASS_LEN];
     get_form_value(body, "ssid", ssid, sizeof(ssid));
     get_form_value(body, "pass", pass, sizeof(pass));
     get_form_value(body, "user", user, sizeof(user));
+    get_form_value(body, "authpass", authpass, sizeof(authpass));
 
     if (ssid[0] == '\0') {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "SSID is required");
@@ -202,6 +206,9 @@ static esp_err_t apply_post_handler(httpd_req_t *req)
     }
     if (err == ESP_OK) {
         err = settings_set_str(SETTINGS_KEY_USERNAME, user);
+    }
+    if (err == ESP_OK) {
+        err = settings_set_str(SETTINGS_KEY_AUTH_PASS, authpass);
     }
     if (err == ESP_OK) {
         err = settings_set_config_mode(false);

@@ -8,11 +8,13 @@
 #define SETTINGS_KEY_WIFI_SSID "wifi_ssid"
 #define SETTINGS_KEY_WIFI_PASS "wifi_pass"
 #define SETTINGS_KEY_USERNAME  "username"
+#define SETTINGS_KEY_AUTH_PASS "auth_pass"
 
 // Максимальные длины значений (включая завершающий ноль)
 #define SETTINGS_WIFI_SSID_LEN 33
 #define SETTINGS_WIFI_PASS_LEN 65
 #define SETTINGS_USERNAME_LEN  65
+#define SETTINGS_AUTH_PASS_LEN 65
 
 // Инициализирует NVS. Вызывать первым делом в app_main.
 esp_err_t settings_init(void);
