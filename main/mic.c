@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "driver/i2s_std.h"
@@ -22,6 +23,13 @@
 // Порог размаха сигнала (после отбрасывания младших 8 бит 32-битного слова),
 // ниже которого сигнал считается подозрительно слабым
 #define MIC_SILENCE_THRESHOLD 8
+
+// Размер одного блока при записи фразы (mic_record) — примерно 200 мс,
+// чтобы достаточно часто проверять, не нажата ли кнопка повторно
+#define MIC_RECORD_CHUNK_SAMPLES (CONFIG_MIC_SAMPLE_RATE / 5)
+// Таймаут чтения одного блока — заметно больше длительности блока, чтобы
+// не считать кратковременные заминки I2S фатальной ошибкой
+#define MIC_RECORD_READ_TIMEOUT_MS 500
 
 static const char *TAG = "caeppaer_mic";
 static i2s_chan_handle_t s_rx_chan;
@@ -177,6 +185,66 @@ esp_err_t mic_self_test(void)
 
 done:
     led_pulse_stop();
+    return result;
+}
+
+esp_err_t mic_record(int16_t *buf, size_t max_samples, size_t *out_samples)
+{
+    if (s_rx_chan == NULL) {
+        ESP_LOGE(TAG, "Канал I2S не инициализирован (mic_init не вызван или упал с ошибкой)");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ESP_LOGI(TAG, "Запись начата — говорите (нажмите кнопку ещё раз, чтобы закончить)");
+    led_pulse_start(LED_COLOR_GREEN, MIC_LED_PULSE_PERIOD_MS);
+
+    static int32_t s_raw[MIC_RECORD_CHUNK_SAMPLES];
+    size_t total = 0;
+    esp_err_t result = ESP_OK;
+
+    while (total < max_samples) {
+        // Повторное нажатие кнопки посылает task notification этой же
+        // задаче (см. основной цикл в caeppaer.c) — это сигнал остановки
+        if (ulTaskNotifyTake(pdTRUE, 0) > 0) {
+            ESP_LOGI(TAG, "Повторное нажатие кнопки — запись остановлена");
+            break;
+        }
+
+        size_t want = MIC_RECORD_CHUNK_SAMPLES;
+        if (want > max_samples - total) {
+            want = max_samples - total;
+        }
+
+        size_t bytes_read = 0;
+        esp_err_t err = i2s_channel_read(s_rx_chan, s_raw, want * sizeof(int32_t), &bytes_read,
+                                          pdMS_TO_TICKS(MIC_RECORD_READ_TIMEOUT_MS));
+        if (err == ESP_ERR_TIMEOUT) {
+            continue;
+        }
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "i2s_channel_read: %s", esp_err_to_name(err));
+            result = err;
+            break;
+        }
+
+        size_t n = bytes_read / sizeof(int32_t);
+        for (size_t i = 0; i < n; i++) {
+            // Данные INMP441 занимают старшие 24 бита 32-битного слова;
+            // для 16-bit PCM берём старшие 16 бит (сдвиг сохраняет знак)
+            buf[total + i] = (int16_t)(s_raw[i] >> 16);
+        }
+        total += n;
+    }
+
+    if (total >= max_samples) {
+        ESP_LOGW(TAG, "Буфер записи заполнен (%u сэмплов) — фраза обрезана", (unsigned)max_samples);
+    }
+
+    led_pulse_stop();
+    ESP_LOGI(TAG, "Запись остановлена: %u сэмплов (%.1f с)",
+             (unsigned)total, (double)total / CONFIG_MIC_SAMPLE_RATE);
+
+    *out_samples = total;
     return result;
 }
 

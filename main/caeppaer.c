@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "esp_heap_caps.h"
 
 #include "led.h"
 #include "wifi.h"
@@ -17,11 +18,11 @@
 // Удержание кнопки дольше этого времени взводит config_mode
 #define CONFIG_RESET_HOLD_MS 5000
 
-#define QUESTION "Какая загруженность по календарю?"
-
 static const char *TAG = "caeppaer";
 
 static TaskHandle_t s_main_task;
+// Буфер записи голосовой фразы, выделяется в PSRAM при старте
+static int16_t *s_voice_buf;
 
 static void IRAM_ATTR boot_btn_isr(void *arg)
 {
@@ -73,6 +74,13 @@ void app_main(void)
 
     if (mic_init() == ESP_OK) {
         mic_monitor_levels(5000);
+
+        size_t voice_buf_bytes = MIC_RECORD_MAX_SAMPLES * sizeof(int16_t);
+        s_voice_buf = heap_caps_malloc(voice_buf_bytes, MALLOC_CAP_SPIRAM);
+        if (s_voice_buf == NULL) {
+            ESP_LOGE(TAG, "Не удалось выделить буфер записи (%u байт) в PSRAM",
+                     (unsigned)voice_buf_bytes);
+        }
     }
 
     while (1) {
@@ -101,11 +109,29 @@ void app_main(void)
             esp_restart();
         }
 
+        if (s_voice_buf == NULL) {
+            ESP_LOGE(TAG, "Буфер записи не выделен — голосовой запрос пропущен");
+            led_blink(LED_COLOR_RED, 2);
+            ulTaskNotifyTake(pdTRUE, 0);
+            continue;
+        }
+
+        // Запись идёт до повторного нажатия кнопки (см. mic_record) —
+        // индикацию записи (зелёная пульсация) включает сам mic.c
+        size_t samples = 0;
+        esp_err_t err = mic_record(s_voice_buf, MIC_RECORD_MAX_SAMPLES, &samples);
+        if (err != ESP_OK || samples == 0) {
+            ESP_LOGE(TAG, "Запись не удалась: %s", esp_err_to_name(err));
+            led_blink(LED_COLOR_RED, 2);
+            ulTaskNotifyTake(pdTRUE, 0);
+            continue;
+        }
+
         led_breathe_start();
 
-        esp_err_t err = ESP_FAIL;
+        err = ESP_FAIL;
         if (wifi_wait_connected(pdMS_TO_TICKS(WIFI_WAIT_MS))) {
-            err = assistant_ask(QUESTION);
+            err = assistant_ask_voice(s_voice_buf, samples);
         } else {
             ESP_LOGE(TAG, "WiFi is not connected, request skipped");
         }

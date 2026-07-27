@@ -1,7 +1,13 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+
+// Максимальная длительность записи (Kconfig) и соответствующий размер
+// буфера в сэмплах — используйте MIC_RECORD_MAX_SAMPLES, чтобы выделить
+// буфер под mic_record().
+#define MIC_RECORD_MAX_SAMPLES ((size_t)CONFIG_MIC_SAMPLE_RATE * CONFIG_MIC_MAX_RECORD_SECONDS)
 
 // Инициализирует I2S RX-канал для микрофона INMP441 (моно, левый слот,
 // 32-битный кадр с 24-битными данными). Пины и частота — из Kconfig.
@@ -22,6 +28,16 @@ esp_err_t mic_self_test(void);
 // duration_ms — удобно для проверки подключения: говорите в микрофон и
 // наблюдайте, как меняется уровень в логе.
 void mic_monitor_levels(uint32_t duration_ms);
+
+// Записывает одну фразу в PCM 16-bit little-endian моно (частота —
+// CONFIG_MIC_SAMPLE_RATE, для совместимости с бэкендом /api/voice должна
+// быть 16000 Гц) в buf. Останавливается, когда задача, вызвавшая эту
+// функцию, получает task notification (повторное нажатие кнопки — так же,
+// как основной цикл ждёт первое нажатие) либо когда заполнены все
+// max_samples. Число реально записанных сэмплов возвращается в out_samples.
+// Индикация (зелёная пульсация) включается и выключается самим mic.c —
+// оборачивать вызов внешней LED-индикацией не нужно.
+esp_err_t mic_record(int16_t *buf, size_t max_samples, size_t *out_samples);
 
 // Останавливает канал и освобождает ресурсы I2S.
 void mic_deinit(void);
