@@ -12,6 +12,7 @@
 #include "settings.h"
 #include "captive_portal.h"
 #include "mic.h"
+#include "speaker.h"
 
 #define BOOT_BTN_GPIO GPIO_NUM_0
 #define WIFI_WAIT_MS 15000
@@ -83,6 +84,10 @@ void app_main(void)
             ESP_LOGE(TAG, "Не удалось выделить буфер записи (%u байт) в PSRAM",
                      (unsigned)voice_buf_bytes);
         }
+    }
+
+    if (speaker_init() == ESP_OK) {
+        speaker_self_test();
     }
 
     while (1) {

@@ -63,3 +63,36 @@ menu "Caeppaer Microphone Configuration"
             многоминутных записях — 5-15 секунд комфортный диапазон.
 
 endmenu
+
+menu "Caeppaer Speaker Configuration"
+
+    config SPEAKER_I2S_BCK_GPIO
+        int "I2S BCK (Bit Clock) GPIO number"
+        range 0 48
+        default 7
+        help
+            Пин тактового сигнала (BCK) ЦАП PCM5102.
+
+    config SPEAKER_I2S_WS_GPIO
+        int "I2S WS (LRCK) GPIO number"
+        range 0 48
+        default 8
+        help
+            Пин выбора канала (WS/LRCK) ЦАП PCM5102.
+
+    config SPEAKER_I2S_DOUT_GPIO
+        int "I2S DOUT (в DIN модуля) GPIO number"
+        range 0 48
+        default 9
+        help
+            Пин данных, выходящий из ESP32 на вход DIN модуля PCM5102.
+
+    config SPEAKER_SAMPLE_RATE
+        int "Sample rate, Hz"
+        default 16000
+        help
+            Частота дискретизации воспроизведения. Совпадает по умолчанию
+            с частотой записи (MIC_SAMPLE_RATE) и с форматом PCM, который
+            отдаёт бэкенд /api/voice — устройство не ресемплирует звук.
+
+endmenu
