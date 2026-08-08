@@ -94,6 +94,23 @@
 #define EYE_IDLE_BLINK_MAX_MS  11000
 #define EYE_IDLE_TICK_MS          30 // период опроса фоновой задачи (кадр анимации)
 #define EYE_DEG2RAD 0.017453292f
+#define EYE_RAD2DEG 57.295780f
+
+// --- Режим «раздумья»: пока отправлен запрос на сервер и ожидается ответ,
+// кольцо радужки, зрачок и веко вместо однотонного неонового цвета
+// переливаются цветовыми секторами радуги, вращающимися вокруг центра
+// зрачка. Сам зрачок смотрит вверх и вместо полной неподвижности (как в
+// остальное время заморозки глаза после нажатия кнопки, см.
+// display_eye_notify_button_press_from_isr) слегка и случайно блуждает
+// влево-вправо — как у настоящего глаза, «бегающего» при раздумье ---
+#define EYE_THINK_PUPIL_DY        -14 // зрачок смотрит вверх (px от центра)
+#define EYE_THINK_ROT_DEG_TICK      8 // скорость вращения радужных секторов, град/тик
+#define EYE_THINK_GLOW_VALUE      0.3f // яркость радужного цвета в зоне свечения
+#define EYE_THINK_DX_MAX_OFFSET     6 // макс. отклонение зрачка влево-вправо, px
+#define EYE_THINK_DX_MOVE_MIN_MS   80 // длительность броска взгляда влево-вправо
+#define EYE_THINK_DX_MOVE_MAX_MS  180
+#define EYE_THINK_DX_HOLD_MIN_MS  400 // пауза фиксации взгляда между бросками
+#define EYE_THINK_DX_HOLD_MAX_MS 1400
 
 static const char *TAG = "caest_display";
 
@@ -107,6 +124,27 @@ static inline uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
 {
     uint16_t c = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
     return (uint16_t)((c >> 8) | (c << 8));
+}
+
+// Цвет радуги для угла hue_deg (0..360, произвольный вход нормализуется)
+// при насыщенности 1.0 и заданной яркости value (0..1) — используется для
+// вращающихся цветовых секторов режима «раздумья» (см. EYE_THINK_*)
+static uint16_t hue_to_rgb565(float hue_deg, float value)
+{
+    hue_deg = fmodf(hue_deg, 360.0f);
+    if (hue_deg < 0.0f) {
+        hue_deg += 360.0f;
+    }
+    float c = value;
+    float x = c * (1.0f - fabsf(fmodf(hue_deg / 60.0f, 2.0f) - 1.0f));
+    float r, g, b;
+    if (hue_deg < 60.0f)       { r = c; g = x; b = 0.0f; }
+    else if (hue_deg < 120.0f) { r = x; g = c; b = 0.0f; }
+    else if (hue_deg < 180.0f) { r = 0.0f; g = c; b = x; }
+    else if (hue_deg < 240.0f) { r = 0.0f; g = x; b = c; }
+    else if (hue_deg < 300.0f) { r = x; g = 0.0f; b = c; }
+    else                       { r = c; g = 0.0f; b = x; }
+    return rgb565((uint8_t)(r * 255.0f), (uint8_t)(g * 255.0f), (uint8_t)(b * 255.0f));
 }
 
 static bool on_color_trans_done(esp_lcd_panel_io_handle_t io,
@@ -206,6 +244,12 @@ static float s_lid_open[DISPLAY_WIDTH];
 // Текущее смещение радужки со зрачком от центра глаза («взгляд») — веки
 // от него не зависят, двигается вся цветная часть глаза как единое целое
 static int s_pupil_dx, s_pupil_dy;
+
+// Режим «раздумья» (см. EYE_THINK_*): пока true, кольцо радужки и зрачок
+// красятся вращающимся цветом радуги вместо EYE_NEON_BRIGHT/DIM, угол
+// поворота — s_thinking_phase (в градусах, наращивается фоновой задачей)
+static volatile bool s_eye_thinking;
+static float s_thinking_phase;
 
 // Содержимое, рисуемое внутри открытой глазной щели вместо радужки со
 // зрачком. Переключение между режимами всегда идёт через eye_reveal_mode:
@@ -398,15 +442,25 @@ static inline uint16_t eye_pixel(int x, int y)
     int pdy = dy - s_pupil_dy;
     int pr2 = pdx * pdx + pdy * pdy;
 
+    // В режиме «раздумья» угол вокруг центра зрачка (а не геометрического
+    // центра глаза — зрачок сам немного блуждает, см. EYE_THINK_DX_*) задаёт
+    // оттенок радуги — общий для века, радужки и зрачка, вместе с
+    // нарастающим s_thinking_phase получаются цветовые секторы, вращающиеся
+    // вокруг центра, а не заливка одним цветом
+    float think_hue = 0.0f;
+    if (s_eye_thinking) {
+        think_hue = atan2f((float)pdy, (float)pdx) * EYE_RAD2DEG + s_thinking_phase;
+    }
+
     float over = eye_lid_over(x, y);
     if (over > 0.0f) {
         // Веко: неоновая дуга по границе глазной щели с ореолом,
         // дальше от щели — чернота сомкнутого века
         if (over <= EYE_LID_EDGE) {
-            return EYE_NEON_BRIGHT;
+            return s_eye_thinking ? hue_to_rgb565(think_hue, 1.0f) : EYE_NEON_BRIGHT;
         }
         if (over <= EYE_LID_EDGE + EYE_GLOW_W) {
-            return EYE_NEON_DIM;
+            return s_eye_thinking ? hue_to_rgb565(think_hue, EYE_THINK_GLOW_VALUE) : EYE_NEON_DIM;
         }
         return EYE_BLACK;
     }
@@ -432,16 +486,18 @@ static inline uint16_t eye_pixel(int x, int y)
         return EYE_BLACK; // точка по центру зрачка
     }
     if (pr2 <= pupil_r2) {
-        return EYE_NEON_BRIGHT; // зрачок
+        return s_eye_thinking ? hue_to_rgb565(think_hue, 1.0f) : EYE_NEON_BRIGHT; // зрачок
     }
     if (pr2 <= pupil_glow2) {
-        return EYE_NEON_DIM; // свечение вокруг зрачка
+        return s_eye_thinking ? hue_to_rgb565(think_hue, EYE_THINK_GLOW_VALUE)
+                              : EYE_NEON_DIM; // свечение вокруг зрачка
     }
     if (pr2 <= ring_out2 && pr2 >= ring_in2) {
-        return EYE_NEON_BRIGHT; // кольцо по границе радужки
+        return s_eye_thinking ? hue_to_rgb565(think_hue, 1.0f) : EYE_NEON_BRIGHT; // кольцо по границе радужки
     }
     if (pr2 <= ring_glow_out2 && pr2 >= ring_glow_in2) {
-        return EYE_NEON_DIM; // свечение вокруг кольца
+        return s_eye_thinking ? hue_to_rgb565(think_hue, EYE_THINK_GLOW_VALUE)
+                              : EYE_NEON_DIM; // свечение вокруг кольца
     }
     return EYE_BLACK; // склера и фон — чёрные
 }
@@ -646,6 +702,13 @@ static void eye_idle_task(void *arg)
     int64_t next_blink_us =
         move_start_us + (int64_t)eye_rand_range(EYE_IDLE_BLINK_MIN_MS, EYE_IDLE_BLINK_MAX_MS) * 1000;
 
+    // Микро-саккады зрачка влево-вправо в режиме «раздумья» (см.
+    // EYE_THINK_DX_*) — та же логика брос/пауза, что и у обычных саккад
+    // выше, но только по x и в куда более узком диапазоне
+    bool was_thinking = false; // была ли активна анимация раздумья на предыдущем тике
+    int think_cur_dx = 0, think_from_dx = 0, think_target_dx = 0;
+    int64_t think_move_start_us = 0, think_move_dur_us = 0, think_next_move_us = 0;
+
     while (1) {
         // Короткий таймаут — это же и есть частота кадров саккад; если
         // за это время пришло уведомление о нажатии кнопки, обрабатываем
@@ -653,6 +716,8 @@ static void eye_idle_task(void *arg)
         if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(EYE_IDLE_TICK_MS)) > 0) {
             s_pupil_dx = 0;
             s_pupil_dy = 0;
+            s_eye_thinking = false;
+            was_thinking = false;
             eye_draw_frame(EYE_OPEN_MAX);
             eye_blink(1);
             cur_dx = cur_dy = from_dx = from_dy = target_dx = target_dy = 0;
@@ -668,6 +733,45 @@ static void eye_idle_task(void *arg)
         }
 
         if (s_eye_frozen) {
+            if (s_eye_thinking && s_eye_mode == EYE_MODE_NORMAL) {
+                int64_t now = esp_timer_get_time();
+                if (!was_thinking) {
+                    // Раздумье только что началось — сбрасываем микро-саккады
+                    // и сразу выбираем первую цель броска взгляда
+                    think_cur_dx = think_from_dx = think_target_dx = 0;
+                    think_next_move_us = now;
+                    was_thinking = true;
+                }
+
+                if (now >= think_next_move_us) {
+                    think_from_dx = think_cur_dx;
+                    think_target_dx = eye_rand_range(-EYE_THINK_DX_MAX_OFFSET, EYE_THINK_DX_MAX_OFFSET);
+                    think_move_start_us = now;
+                    think_move_dur_us =
+                        (int64_t)eye_rand_range(EYE_THINK_DX_MOVE_MIN_MS, EYE_THINK_DX_MOVE_MAX_MS) * 1000;
+                    think_next_move_us = now + think_move_dur_us +
+                        (int64_t)eye_rand_range(EYE_THINK_DX_HOLD_MIN_MS, EYE_THINK_DX_HOLD_MAX_MS) * 1000;
+                }
+
+                float t = (think_move_dur_us > 0)
+                              ? (float)(now - think_move_start_us) / (float)think_move_dur_us
+                              : 1.0f;
+                if (t > 1.0f) {
+                    t = 1.0f;
+                }
+                think_cur_dx = think_from_dx + (int)((float)(think_target_dx - think_from_dx) * t);
+
+                // Зрачок смотрит вверх и слегка блуждает по x (заморожен —
+                // обычные саккады не идут), а кольцо радужки, зрачок и веко
+                // вращают радужные секторы — кадр перерисовывается на каждом
+                // тике, пока идёт запрос
+                s_pupil_dx = think_cur_dx;
+                s_pupil_dy = EYE_THINK_PUPIL_DY;
+                s_thinking_phase += EYE_THINK_ROT_DEG_TICK;
+                eye_draw_frame(EYE_OPEN_MAX);
+            } else {
+                was_thinking = false;
+            }
             continue;
         }
 
@@ -778,7 +882,19 @@ void display_eye_notify_button_press_from_isr(BaseType_t *higher_prio_task_woken
     }
 }
 
+void display_eye_show_thinking(void)
+{
+    if (s_eye_task == NULL) {
+        return;
+    }
+    // Смещение зрачка (взгляд вверх + микро-саккады по x) выставляет сама
+    // eye_idle_task на очередном тике — здесь только просим начать
+    s_thinking_phase = 0.0f;
+    s_eye_thinking = true;
+}
+
 void display_eye_unfreeze(void)
 {
+    s_eye_thinking = false;
     s_eye_frozen = false;
 }

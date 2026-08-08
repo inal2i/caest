@@ -162,6 +162,7 @@ void app_main(void)
 
         err = ESP_FAIL;
         if (wifi_wait_connected(pdMS_TO_TICKS(WIFI_WAIT_MS))) {
+            display_eye_show_thinking();
             err = assistant_ask_voice(s_voice_buf, samples);
         } else {
             ESP_LOGE(TAG, "WiFi is not connected, request skipped");
