@@ -11,6 +11,7 @@
 
 #include "speaker.h"
 #include "led.h"
+#include "display.h"
 
 // Период синей пульсации во время воспроизведения — тот же смысл, что и
 // быстрая зелёная пульсация в mic.c, но другим цветом, чтобы отличать
@@ -54,6 +55,11 @@ static const uint32_t SPEAKER_SELF_TEST_FREQS_HZ[] = {440, 880, 1760};
 
 #define SPEAKER_STREAM_TASK_STACK 4096
 #define SPEAKER_STREAM_TASK_PRIO 5
+
+// Усиление пиковой громкости куска для пульсации зрачка (см. eye_pixel):
+// реальная речь почти никогда не доходит до клиппинга int16, без усиления
+// пульсация была бы еле заметной
+#define SPEAKER_TALK_LEVEL_GAIN 3.0f
 
 static const char *TAG = "caest_speaker";
 static i2s_chan_handle_t s_tx_chan;
@@ -120,6 +126,22 @@ static esp_err_t play_tone(uint32_t freq_hz, uint32_t duration_ms)
     return ESP_OK;
 }
 
+// Пиковая громкость куска PCM, нормированная в 0..1 (от максимума int16,
+// с усилением SPEAKER_TALK_LEVEL_GAIN) — передаётся в display.c для
+// пульсации диаметра зрачка в такт голосу во время потокового
+// воспроизведения (см. display_eye_set_talking_level)
+static float pcm_peak_level(const int16_t *pcm, size_t n)
+{
+    int32_t peak = 0;
+    for (size_t i = 0; i < n; i++) {
+        int32_t v = pcm[i] < 0 ? -pcm[i] : pcm[i];
+        if (v > peak) {
+            peak = v;
+        }
+    }
+    return (float)peak / 32768.0f * SPEAKER_TALK_LEVEL_GAIN;
+}
+
 // Фоновая задача потокового воспроизведения: ждёт speaker_stream_start(),
 // накапливает SPEAKER_STREAM_PREBUFFER_BYTES перед стартом (сглаживание
 // джиттера), затем вычитывает буфер и пишет в ЦАП до speaker_stream_finish()
@@ -141,6 +163,11 @@ static void speaker_stream_task(void *arg)
                && !s_stream_finish_requested) {
             vTaskDelay(pdMS_TO_TICKS(SPEAKER_STREAM_WAIT_MS));
         }
+
+        // Именно здесь начинается фактическое воспроизведение (а не в
+        // момент прихода первых байт HTTP-ответа) — глаз переключаем в
+        // режим «озвучивания» ровно в эту точку
+        display_eye_start_talking();
 
         esp_err_t err = ESP_OK;
         for (;;) {
@@ -167,6 +194,7 @@ static void speaker_stream_task(void *arg)
                 avail--;
             }
             if (avail > 0) {
+                display_eye_set_talking_level(pcm_peak_level((const int16_t *)s_chunk, avail / 2));
                 err = speaker_write((const int16_t *)s_chunk, avail / 2);
                 if (err != ESP_OK) {
                     break;

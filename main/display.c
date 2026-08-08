@@ -112,6 +112,14 @@
 #define EYE_THINK_DX_HOLD_MIN_MS  400 // пауза фиксации взгляда между бросками
 #define EYE_THINK_DX_HOLD_MAX_MS 1400
 
+// --- Режим «озвучивания»: пока проигрывается аудио-ответ через ЦАП,
+// зрачок неподвижно стоит по центру обычным неоновым цветом (в отличие от
+// режима «раздумья» — без радуги и без взгляда вверх) и пульсирует
+// диаметром в такт мгновенной громкости, которую сообщает speaker.c через
+// display_eye_set_talking_level() ---
+#define EYE_TALK_PUPIL_MAX_R    42.0f // радиус зрачка на пике громкости, px
+#define EYE_TALK_SMOOTH_ALPHA   0.35f // сглаживание пульсации (0..1: больше — отзывчивее, меньше — плавнее)
+
 static const char *TAG = "caest_display";
 
 static esp_lcd_panel_handle_t s_panel;
@@ -250,6 +258,15 @@ static int s_pupil_dx, s_pupil_dy;
 // поворота — s_thinking_phase (в градусах, наращивается фоновой задачей)
 static volatile bool s_eye_thinking;
 static float s_thinking_phase;
+
+// Режим «озвучивания» (см. EYE_TALK_*): пока true, зрачок стоит по центру
+// и пульсирует радиусом s_talk_pupil_r вместо EYE_PUPIL_R. Целевой уровень
+// громкости выставляется извне (speaker.c) в s_talk_target_level,
+// сглаженный текущий радиус s_talk_pupil_r считает только сама фоновая
+// задача глаза (eye_idle_task) — как и s_thinking_phase выше
+static volatile bool s_eye_talking;
+static volatile float s_talk_target_level;
+static float s_talk_pupil_r = EYE_PUPIL_R;
 
 // Содержимое, рисуемое внутри открытой глазной щели вместо радужки со
 // зрачком. Переключение между режимами всегда идёт через eye_reveal_mode:
@@ -429,8 +446,11 @@ static inline uint16_t eye_pixel(int x, int y)
     static const int ring_glow_out2 = (EYE_IRIS_R + EYE_GLOW_W) * (EYE_IRIS_R + EYE_GLOW_W);
     static const int ring_glow_in2 =
         (EYE_IRIS_R - EYE_RING_W - EYE_GLOW_W) * (EYE_IRIS_R - EYE_RING_W - EYE_GLOW_W);
-    static const int pupil_r2 = EYE_PUPIL_R * EYE_PUPIL_R;
-    static const int pupil_glow2 = (EYE_PUPIL_R + EYE_GLOW_W) * (EYE_PUPIL_R + EYE_GLOW_W);
+    // В режиме «озвучивания» радиус зрачка пульсирует (s_talk_pupil_r),
+    // в остальное время — фиксированный EYE_PUPIL_R
+    float pupil_r = s_eye_talking ? s_talk_pupil_r : (float)EYE_PUPIL_R;
+    int pupil_r2 = (int)(pupil_r * pupil_r);
+    int pupil_glow2 = (int)((pupil_r + EYE_GLOW_W) * (pupil_r + EYE_GLOW_W));
     static const int dot_r2 = EYE_PUPIL_DOT_R * EYE_PUPIL_DOT_R;
 
     int dx = x - EYE_CX;
@@ -717,6 +737,7 @@ static void eye_idle_task(void *arg)
             s_pupil_dx = 0;
             s_pupil_dy = 0;
             s_eye_thinking = false;
+            s_eye_talking = false;
             was_thinking = false;
             eye_draw_frame(EYE_OPEN_MAX);
             eye_blink(1);
@@ -768,6 +789,20 @@ static void eye_idle_task(void *arg)
                 s_pupil_dx = think_cur_dx;
                 s_pupil_dy = EYE_THINK_PUPIL_DY;
                 s_thinking_phase += EYE_THINK_ROT_DEG_TICK;
+                eye_draw_frame(EYE_OPEN_MAX);
+            } else if (s_eye_talking && s_eye_mode == EYE_MODE_NORMAL) {
+                was_thinking = false;
+
+                // Зрачок стоит по центру (в отличие от «раздумья» — без
+                // взгляда вверх и без блуждания) и его радиус плавно
+                // подтягивается к цели, заданной мгновенной громкостью
+                // текущего проигрываемого куска аудио — кадр перерисовывается
+                // на каждом тике, пока идёт озвучивание
+                s_pupil_dx = 0;
+                s_pupil_dy = 0;
+                float target_r = (float)EYE_PUPIL_R +
+                    s_talk_target_level * (EYE_TALK_PUPIL_MAX_R - (float)EYE_PUPIL_R);
+                s_talk_pupil_r += (target_r - s_talk_pupil_r) * EYE_TALK_SMOOTH_ALPHA;
                 eye_draw_frame(EYE_OPEN_MAX);
             } else {
                 was_thinking = false;
@@ -893,8 +928,35 @@ void display_eye_show_thinking(void)
     s_eye_thinking = true;
 }
 
+void display_eye_start_talking(void)
+{
+    if (s_eye_task == NULL) {
+        return;
+    }
+    // Смещение зрачка к центру и сам радиус выставляет eye_idle_task на
+    // очередном тике (см. ветку s_eye_talking выше) — здесь только
+    // переключаем режим и сбрасываем сглаженный радиус, чтобы пульсация
+    // стартовала от обычного размера, а не от последнего значения
+    // предыдущего озвучивания
+    s_eye_thinking = false;
+    s_talk_target_level = 0.0f;
+    s_talk_pupil_r = EYE_PUPIL_R;
+    s_eye_talking = true;
+}
+
+void display_eye_set_talking_level(float level)
+{
+    if (level < 0.0f) {
+        level = 0.0f;
+    } else if (level > 1.0f) {
+        level = 1.0f;
+    }
+    s_talk_target_level = level;
+}
+
 void display_eye_unfreeze(void)
 {
     s_eye_thinking = false;
+    s_eye_talking = false;
     s_eye_frozen = false;
 }
