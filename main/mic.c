@@ -31,7 +31,7 @@
 // не считать кратковременные заминки I2S фатальной ошибкой
 #define MIC_RECORD_READ_TIMEOUT_MS 500
 
-static const char *TAG = "caeppaer_mic";
+static const char *TAG = "caest_mic";
 static i2s_chan_handle_t s_rx_chan;
 
 // Читает до buf_samples сэмплов, возвращает их размах (после отбрасывания
@@ -204,7 +204,7 @@ esp_err_t mic_record(int16_t *buf, size_t max_samples, size_t *out_samples)
 
     while (total < max_samples) {
         // Повторное нажатие кнопки посылает task notification этой же
-        // задаче (см. основной цикл в caeppaer.c) — это сигнал остановки
+        // задаче (см. основной цикл в caest.c) — это сигнал остановки
         if (ulTaskNotifyTake(pdTRUE, 0) > 0) {
             ESP_LOGI(TAG, "Повторное нажатие кнопки — запись остановлена");
             break;

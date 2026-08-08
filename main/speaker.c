@@ -55,7 +55,7 @@ static const uint32_t SPEAKER_SELF_TEST_FREQS_HZ[] = {440, 880, 1760};
 #define SPEAKER_STREAM_TASK_STACK 4096
 #define SPEAKER_STREAM_TASK_PRIO 5
 
-static const char *TAG = "caeppaer_speaker";
+static const char *TAG = "caest_speaker";
 static i2s_chan_handle_t s_tx_chan;
 static uint32_t s_sample_rate;
 

@@ -1,4 +1,4 @@
-menu "Caeppaer Blink Configuration"
+menu "Caest Blink Configuration"
 
     choice BLINK_LED
         prompt "Blink LED type"
@@ -21,7 +21,7 @@ menu "Caeppaer Blink Configuration"
 
 endmenu
 
-menu "Caeppaer Microphone Configuration"
+menu "Caest Microphone Configuration"
 
     config MIC_I2S_SCK_GPIO
         int "I2S SCK (BCLK) GPIO number"
@@ -64,7 +64,7 @@ menu "Caeppaer Microphone Configuration"
 
 endmenu
 
-menu "Caeppaer Display Configuration"
+menu "Caest Display Configuration"
 
     config DISPLAY_SPI_SCLK_GPIO
         int "SPI SCLK (SCL) GPIO number"
@@ -113,7 +113,7 @@ menu "Caeppaer Display Configuration"
 
 endmenu
 
-menu "Caeppaer Speaker Configuration"
+menu "Caest Speaker Configuration"
 
     config SPEAKER_I2S_BCK_GPIO
         int "I2S BCK (Bit Clock) GPIO number"

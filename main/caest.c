@@ -20,7 +20,7 @@
 // Удержание кнопки дольше этого времени взводит config_mode
 #define CONFIG_RESET_HOLD_MS 5000
 
-static const char *TAG = "caeppaer";
+static const char *TAG = "caest";
 
 static TaskHandle_t s_main_task;
 // Буфер записи голосовой фразы, выделяется в PSRAM при старте

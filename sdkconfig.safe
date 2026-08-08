@@ -976,7 +976,7 @@ CONFIG_PARTITION_TABLE_MD5=y
 # end of Partition Table
 
 #
-# Caeppaer Blink Configuration
+# Caest Blink Configuration
 #
 # default:
 # CONFIG_BLINK_LED_GPIO is not set
@@ -984,14 +984,14 @@ CONFIG_PARTITION_TABLE_MD5=y
 CONFIG_BLINK_LED_STRIP=y
 # default:
 CONFIG_BLINK_GPIO=48
-# end of Caeppaer Blink Configuration
+# end of Caest Blink Configuration
 
 #
-# Caeppaer WiFi Configuration
+# Caest WiFi Configuration
 #
-CONFIG_CAEPPAER_WIFI_SSID="********"
-CONFIG_CAEPPAER_WIFI_PASSWORD="********"
-# end of Caeppaer WiFi Configuration
+CONFIG_CAEST_WIFI_SSID="********"
+CONFIG_CAEST_WIFI_PASSWORD="********"
+# end of Caest WiFi Configuration
 
 #
 # Compiler options

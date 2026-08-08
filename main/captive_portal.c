@@ -19,7 +19,7 @@
 #define DNS_PORT 53
 #define RESTART_DELAY_US (2 * 1000 * 1000)
 
-static const char *TAG = "caeppaer_portal";
+static const char *TAG = "caest_portal";
 
 static esp_ip4_addr_t s_ap_ip;
 

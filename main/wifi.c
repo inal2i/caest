@@ -11,7 +11,7 @@
 
 #define WIFI_CONNECTED_BIT BIT0
 
-static const char *TAG = "caeppaer_wifi";
+static const char *TAG = "caest_wifi";
 
 static EventGroupHandle_t s_wifi_events;
 

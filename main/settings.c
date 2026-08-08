@@ -7,7 +7,7 @@
 #define SETTINGS_NAMESPACE "config"
 #define KEY_CONFIG_MODE "config_mode"
 
-static const char *TAG = "caeppaer_settings";
+static const char *TAG = "caest_settings";
 
 esp_err_t settings_init(void)
 {

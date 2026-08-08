@@ -40,7 +40,7 @@
 // предыдущего чанка, если граница чанка пришлась на середину сэмпла
 #define STREAM_CHUNK_SAMPLES (VOICE_HTTP_BUFFER_SIZE / 2 + 1)
 
-static const char *TAG = "caeppaer_assistant";
+static const char *TAG = "caest_assistant";
 
 static char s_response[RESPONSE_BUF_SIZE];
 static int s_response_len;
