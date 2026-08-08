@@ -13,6 +13,7 @@
 #include "captive_portal.h"
 #include "mic.h"
 #include "speaker.h"
+#include "display.h"
 
 #define BOOT_BTN_GPIO GPIO_NUM_0
 #define WIFI_WAIT_MS 15000
@@ -37,7 +38,11 @@ static void IRAM_ATTR boot_btn_isr(void *arg)
 
     BaseType_t higher_prio_woken = pdFALSE;
     vTaskNotifyGiveFromISR(s_main_task, &higher_prio_woken);
-    portYIELD_FROM_ISR(higher_prio_woken);
+
+    BaseType_t eye_woken = pdFALSE;
+    display_eye_notify_button_press_from_isr(&eye_woken);
+
+    portYIELD_FROM_ISR(higher_prio_woken || eye_woken);
 }
 
 static void configure_button(void)
@@ -58,6 +63,13 @@ void app_main(void)
 {
     led_init();
 
+    // Самопроверка дисплея: глаз на весь экран, два моргания;
+    // глаз остаётся на экране
+    if (display_init() == ESP_OK) {
+        display_self_test();
+        display_eye_start();
+    }
+
     ESP_ERROR_CHECK(settings_init());
 
     if (settings_config_mode()) {
@@ -65,6 +77,7 @@ void app_main(void)
         // после которого устройство перезагрузится уже в рабочий режим
         ESP_LOGI(TAG, "Config mode: starting captive portal");
         ESP_ERROR_CHECK(captive_portal_start());
+        display_eye_show_wifi_wait();
         led_breathe_start();
         return;
     }
@@ -113,12 +126,22 @@ void app_main(void)
                 ESP_LOGE(TAG, "Failed to enable config mode: %s", esp_err_to_name(err));
             }
             led_blink(LED_COLOR_RED, 3);
+
+            // GPIO0 — страп-пин выбора режима загрузки. Если перезагрузиться,
+            // пока кнопка ещё удерживается (GPIO0 в низком уровне), чип
+            // стартует в режиме прошивки по UART вместо обычного запуска
+            // приложения, и captive portal с Wi-Fi точкой никогда не поднимутся.
+            // Дожидаемся отпускания кнопки перед esp_restart()
+            while (gpio_get_level(BOOT_BTN_GPIO) == 0) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+            }
             esp_restart();
         }
 
         if (s_voice_buf == NULL) {
             ESP_LOGE(TAG, "Буфер записи не выделен — голосовой запрос пропущен");
             led_blink(LED_COLOR_RED, 2);
+            display_eye_unfreeze();
             ulTaskNotifyTake(pdTRUE, 0);
             continue;
         }
@@ -130,6 +153,7 @@ void app_main(void)
         if (err != ESP_OK || samples == 0) {
             ESP_LOGE(TAG, "Запись не удалась: %s", esp_err_to_name(err));
             led_blink(LED_COLOR_RED, 2);
+            display_eye_unfreeze();
             ulTaskNotifyTake(pdTRUE, 0);
             continue;
         }
@@ -145,6 +169,10 @@ void app_main(void)
 
         led_breathe_stop();
         led_blink(err == ESP_OK ? LED_COLOR_GREEN : LED_COLOR_RED, 2);
+        // Ответ сервера (или ошибка) получен — глаз, застывший после
+        // нажатия кнопки (см. display_eye_notify_button_press_from_isr),
+        // снова начинает двигаться
+        display_eye_unfreeze();
 
         // Сбрасываем нажатия, накопившиеся за время запроса
         ulTaskNotifyTake(pdTRUE, 0);

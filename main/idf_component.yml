@@ -1,4 +1,6 @@
 dependencies:
   espressif/led_strip: "^3.0.0"
+  espressif/esp_lcd_gc9a01: "^2.0.0"
   espressif/cjson: "^1.7.19"
+  espressif/qrcode: "^0.2.0"
   idf: ">=5.0"

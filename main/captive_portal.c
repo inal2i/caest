@@ -12,8 +12,9 @@
 
 #include "captive_portal.h"
 #include "settings.h"
+#include "display.h"
 
-#define AP_SSID "caeppaer"
+#define AP_SSID "Caest"
 #define AP_MAX_CONNECTIONS 4
 #define DNS_PORT 53
 #define RESTART_DELAY_US (2 * 1000 * 1000)
@@ -25,7 +26,7 @@ static esp_ip4_addr_t s_ap_ip;
 static const char FORM_HTML[] =
     "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>Настройка цæппæр</title><style>"
+    "<title>Настройка Caest</title><style>"
     "body{font-family:sans-serif;background:#1a1a2e;color:#eee;margin:0;"
     "display:flex;justify-content:center;align-items:center;min-height:100vh}"
     "main{width:min(90vw,20rem)}h1{text-align:center}"
@@ -34,7 +35,7 @@ static const char FORM_HTML[] =
     "background:#16213e;color:#eee;box-sizing:border-box}"
     "button{width:100%;margin-top:1.5rem;padding:.75rem;border:0;"
     "border-radius:.25rem;background:#0f6cbd;color:#fff;font-size:1rem}"
-    "</style></head><body><main><h1>цæппæр</h1>"
+    "</style></head><body><main><h1>Caest</h1>"
     "<form method=\"post\" action=\"/apply\">"
     "<label for=\"ssid\">Wi-Fi сеть (SSID)</label>"
     "<input id=\"ssid\" name=\"ssid\" maxlength=\"32\" required>"
@@ -50,7 +51,7 @@ static const char FORM_HTML[] =
 static const char SUCCESS_HTML[] =
     "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
     "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-    "<title>Настройка цæппæр</title><style>"
+    "<title>Настройка Caest</title><style>"
     "body{font-family:sans-serif;background:#1a1a2e;color:#eee;margin:0;"
     "display:flex;justify-content:center;align-items:center;min-height:100vh;"
     "text-align:center}</style></head><body><main>"
@@ -274,6 +275,17 @@ static esp_err_t start_http_server(void)
 
 // ---------- Wi-Fi AP ----------
 
+// Телефон подключился к точке доступа — значит, пользователь уже увидел
+// приглашение на глазу и начал настройку; переключаем глаз на QR-код
+// страницы настройки (см. display_eye_show_qr)
+static void ap_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
+        ESP_LOGI(TAG, "Station connected to AP, showing QR code");
+        display_eye_show_qr();
+    }
+}
+
 esp_err_t captive_portal_start(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
@@ -282,6 +294,8 @@ esp_err_t captive_portal_start(void)
 
     wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init_cfg));
+    ESP_ERROR_CHECK(esp_event_handler_instance_register(
+        WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, ap_event_handler, NULL, NULL));
 
     wifi_config_t ap_cfg = {
         .ap = {

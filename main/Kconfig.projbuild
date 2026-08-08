@@ -64,6 +64,55 @@ menu "Caeppaer Microphone Configuration"
 
 endmenu
 
+menu "Caeppaer Display Configuration"
+
+    config DISPLAY_SPI_SCLK_GPIO
+        int "SPI SCLK (SCL) GPIO number"
+        range 0 48
+        default 12
+        help
+            Пин тактового сигнала SPI (SCL на модуле GC9A01).
+
+    config DISPLAY_SPI_MOSI_GPIO
+        int "SPI MOSI (SDA) GPIO number"
+        range 0 48
+        default 11
+        help
+            Пин данных SPI (SDA на модуле GC9A01).
+
+    config DISPLAY_SPI_CS_GPIO
+        int "SPI CS GPIO number"
+        range 0 48
+        default 10
+        help
+            Пин выбора устройства (CS на модуле GC9A01).
+
+    config DISPLAY_DC_GPIO
+        int "DC (Data/Command) GPIO number"
+        range 0 48
+        default 13
+        help
+            Пин выбора данные/команда (DC на модуле GC9A01).
+
+    config DISPLAY_RST_GPIO
+        int "RST (Reset) GPIO number"
+        range -1 48
+        default 14
+        help
+            Пин аппаратного сброса (RES на модуле GC9A01).
+            -1 — не подключён.
+
+    config DISPLAY_BL_GPIO
+        int "Backlight (BLK) GPIO number"
+        range -1 48
+        default -1
+        help
+            Пин подсветки (BLK на модуле GC9A01). -1 — не подключён:
+            у большинства модулей подсветка при неподключённом BLK
+            включена постоянно.
+
+endmenu
+
 menu "Caeppaer Speaker Configuration"
 
     config SPEAKER_I2S_BCK_GPIO
