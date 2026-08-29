@@ -87,9 +87,14 @@ void app_main(void)
     wifi_init();
 
     if (mic_init() == ESP_OK) {
-        // Самопроверка микрофона (5с мониторинга уровня сигнала в лог)
-        // отключена — раскомментировать при необходимости диагностики:
-        // mic_monitor_levels(5000);
+        // Самопроверка: читает блок сэмплов и убеждается, что I2S
+        // действительно принимает меняющиеся данные — ловит обрыв
+        // подключения (SCK/WS/SD/L-R) ещё на старте, а не при первой
+        // записи фразы. Не блокирует загрузку: слабый сигнал (тишина в
+        // помещении) — не фатальная ошибка, подробности — в логе
+        if (mic_self_test() != ESP_OK) {
+            led_blink(LED_COLOR_RED, 3);
+        }
 
         size_t voice_buf_bytes = MIC_RECORD_MAX_SAMPLES * sizeof(int16_t);
         s_voice_buf = heap_caps_malloc(voice_buf_bytes, MALLOC_CAP_SPIRAM);
